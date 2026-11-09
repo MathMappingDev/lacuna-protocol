@@ -6,7 +6,9 @@ import { decryptNote, encryptNote, type NoteBody } from "./note";
 import { commitmentOf, getHasher, hash2, nullifierOf } from "./poseidon";
 import {
   emptySpend,
+  proveInnocence,
   proveTransact,
+  type InnocenceRequest,
   type OutputNote,
   type ProofCall,
   type SpendNote,
@@ -21,6 +23,12 @@ export const poolAbi = [
   "function feeBalance(uint256 token) view returns (uint256)",
   "function withdrawFees(address token)",
   "function transact(uint256[2] pA, uint256[2][2] pB, uint256[2] pC, uint256[17] pubSignals, bytes ciphertext0, bytes ciphertext1, tuple(address collection, uint256 id) nft0, tuple(address collection, uint256 id) nft1)",
+  "function proveInnocence(uint256[2] pA, uint256[2][2] pB, uint256[2] pC, uint256[2] pubSignals)",
+  "function setInnocenceRoot(uint256 root)",
+  "function setPoiRequired(bool required)",
+  "function innocenceRoot() view returns (uint256)",
+  "function poiRequired() view returns (bool)",
+  "function poiOk(uint256 nullifier) view returns (uint256)",
   "function currentRoot() view returns (uint256)",
   "function nextIndex() view returns (uint256)",
   "function poolBalance(uint256 token) view returns (uint256)",
@@ -298,6 +306,19 @@ export async function submitTransact(input: {
     input.nft1 ?? emptyNft,
   );
   return { receipt: await tx.wait(), proof, outputs };
+}
+
+export async function submitProveInnocence(input: {
+  signer: Signer;
+  pool: string;
+  request: InnocenceRequest;
+}): Promise<{ receipt: TransactionReceipt; proof: ProofCall; nullifier: bigint }> {
+  const proof = await proveInnocence(input.request);
+  let signals = proof.pubSignals.map((value) => BigInt(value));
+  if (signals.length === 3 && signals[0] === 1n) signals = signals.slice(1);
+  const contract = poolContract(input.pool, input.signer);
+  const tx = await contract.proveInnocence(proof.pA, proof.pB, proof.pC, signals.map((value) => value.toString()));
+  return { receipt: await tx.wait(), proof, nullifier: signals[1] };
 }
 
 async function noteValue(

@@ -17,9 +17,10 @@ export {
   shieldEth,
   shieldToken,
   spendable,
+  submitProveInnocence,
   submitTransact,
 } from "./pool";
 export type { ContractCall, NftLeg, ScannedNote, ShieldPlan, Submitted } from "./pool";
-export { emptyOutput, emptySpend, proveTransact } from "./prover";
-export type { OutputNote, ProofCall, SpendNote, TransactRequest } from "./prover";
+export { emptyOutput, emptySpend, proveInnocence, proveTransact } from "./prover";
+export type { InnocenceRequest, OutputNote, ProofCall, SpendNote, TransactRequest } from "./prover";
 export { NoteForest, NoteTree } from "./tree";

@@ -26,9 +26,12 @@ async function main() {
   await hasher.waitForDeployment();
   const verifier = await ethers.deployContract("LacunaVerifier");
   await verifier.waitForDeployment();
+  const innocenceVerifier = await ethers.deployContract("LacunaInnocenceVerifier");
+  await innocenceVerifier.waitForDeployment();
   const pool = await ethers.deployContract("LacunaPool", [
     await hasher.getAddress(),
     await verifier.getAddress(),
+    await innocenceVerifier.getAddress(),
     treasury,
   ]);
   await pool.waitForDeployment();
@@ -45,6 +48,7 @@ async function main() {
     poseidon: await poseidon.getAddress(),
     hasher: await hasher.getAddress(),
     verifier: await verifier.getAddress(),
+    innocenceVerifier: await innocenceVerifier.getAddress(),
     pool: await pool.getAddress(),
     relay: await relay.getAddress(),
     setRelayTx: setRelay.hash,

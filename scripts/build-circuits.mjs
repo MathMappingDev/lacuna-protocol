@@ -14,6 +14,11 @@ const r1cs = path.join(buildDir, "transact.r1cs");
 const wasm = path.join(buildDir, "transact_js/transact.wasm");
 const finalZkey = path.join(buildDir, "transact_final.zkey");
 const verifierPath = path.join(root, "contracts/LacunaVerifier.sol");
+const innocenceCircuit = path.join(root, "circuits/innocence.circom");
+const innocenceR1cs = path.join(buildDir, "innocence.r1cs");
+const innocenceWasm = path.join(buildDir, "innocence_js/innocence.wasm");
+const innocenceZkey = path.join(buildDir, "innocence_final.zkey");
+const innocenceVerifierPath = path.join(root, "contracts/LacunaInnocenceVerifier.sol");
 
 function newer(source, target) {
   if (!existsSync(target)) return true;
@@ -77,10 +82,66 @@ async function buildPtau(snarkjs, power, destination) {
   await snarkjs.powersOfTau.preparePhase2(beaconed, destination, logger);
 }
 
+async function exportVerifier(snarkjs, zkey, destination, contractName) {
+  const templates = {
+    groth16: readFileSync(path.join(root, "node_modules/snarkjs/templates/verifier_groth16.sol.ejs"), "utf8"),
+  };
+  const solidity = await snarkjs.zKey.exportSolidityVerifier(zkey, templates);
+  const source = solidity
+    .replace(/pragma solidity [^;]+;/, "pragma solidity 0.8.19;")
+    .replace("contract Groth16Verifier", `contract ${contractName}`)
+    .replace(/pragma experimental ABIEncoderV2;/, "");
+  if (!source.includes("function verifyProof")) throw new Error("Verifier export did not contain verifyProof");
+  writeFileSync(destination, source);
+  console.log(`Wrote ${destination}`);
+}
+
 async function main() {
   mkdirSync(buildDir, { recursive: true });
-  if (!newer(circuit, finalZkey) && existsSync(wasm) && existsSync(verifierPath) && readFileSync(verifierPath, "utf8").includes("vk_alpha")) {
+  const transactReady =
+    !newer(circuit, finalZkey) &&
+    existsSync(wasm) &&
+    existsSync(verifierPath) &&
+    readFileSync(verifierPath, "utf8").includes("vk_alpha");
+  const innocenceReady =
+    existsSync(innocenceWasm) &&
+    existsSync(innocenceZkey) &&
+    existsSync(innocenceVerifierPath) &&
+    readFileSync(innocenceVerifierPath, "utf8").includes("vk_alpha");
+  if (transactReady && innocenceReady) {
     console.log("Circuit artifacts are up to date");
+    return;
+  }
+
+  const snarkjs = await import("snarkjs");
+  if (innocenceReady) {
+    /* keep the shipped innocence key */
+  } else if (existsSync(innocenceZkey) && existsSync(innocenceWasm) && !existsSync(innocenceVerifierPath)) {
+    await exportVerifier(snarkjs, innocenceZkey, innocenceVerifierPath, "LacunaInnocenceVerifier");
+    if (transactReady) {
+      process.exit(0);
+      return;
+    }
+  } else if (existsSync(innocenceCircuit) && (!existsSync(innocenceZkey) || newer(innocenceCircuit, innocenceZkey))) {
+    const circom = await circomBinary();
+    execFileSync(
+      circom,
+      [innocenceCircuit, "--r1cs", "--wasm", "--sym", "-o", buildDir, "-l", path.join(root, "node_modules/circomlib/circuits")],
+      { stdio: "inherit" },
+    );
+    const info = await snarkjs.r1cs.info(innocenceR1cs);
+    const power = ptauFor(info.nConstraints);
+    const ptau = path.join(buildDir, `pot${power}.ptau`);
+    if (!existsSync(ptau)) await buildPtau(snarkjs, power, ptau);
+    const first = path.join(buildDir, "innocence_0000.zkey");
+    await snarkjs.zKey.newZKey(innocenceR1cs, ptau, first);
+    await snarkjs.zKey.contribute(first, innocenceZkey, "Lacuna innocence local setup", randomBytes(64).toString("hex"));
+    await exportVerifier(snarkjs, innocenceZkey, innocenceVerifierPath, "LacunaInnocenceVerifier");
+  }
+
+  if (transactReady) {
+    console.log("Transact artifacts are up to date");
+    process.exit(0);
     return;
   }
 
@@ -89,10 +150,6 @@ async function main() {
     stdio: "inherit",
   });
 
-  const snarkjs = await import("snarkjs");
-  const templates = {
-    groth16: readFileSync(path.join(root, "node_modules/snarkjs/templates/verifier_groth16.sol.ejs"), "utf8"),
-  };
   const info = await snarkjs.r1cs.info(r1cs);
   const constraints = info.nConstraints;
   const power = ptauFor(constraints);
@@ -103,14 +160,7 @@ async function main() {
   const first = path.join(buildDir, "transact_0000.zkey");
   await snarkjs.zKey.newZKey(r1cs, ptau, first);
   await snarkjs.zKey.contribute(first, finalZkey, "Lacuna local setup", randomBytes(64).toString("hex"));
-  const solidity = await snarkjs.zKey.exportSolidityVerifier(finalZkey, templates);
-  const source = solidity
-    .replace(/pragma solidity [^;]+;/, "pragma solidity 0.8.19;")
-    .replace("contract Groth16Verifier", "contract LacunaVerifier")
-    .replace(/pragma experimental ABIEncoderV2;/, "");
-  if (!source.includes("function verifyProof")) throw new Error("Verifier export did not contain verifyProof");
-  writeFileSync(verifierPath, source);
-  console.log(`Wrote ${verifierPath}`);
+  await exportVerifier(snarkjs, finalZkey, verifierPath, "LacunaVerifier");
   process.exit(0);
 }
 

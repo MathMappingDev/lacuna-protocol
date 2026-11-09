@@ -16,12 +16,14 @@ import {
   nftId,
   outputOf,
   parseAddress,
+  proveInnocence,
   proveTransact,
   randomBlinding,
   scan,
   shieldEth,
   shieldToken,
   spendable,
+  submitProveInnocence,
   submitTransact,
 } from "../sdk/src";
 import { NoteTree } from "../sdk/src/tree";
@@ -34,9 +36,11 @@ async function deployCore(treasury: string) {
     libraries: { PoseidonT3: await poseidon.getAddress() },
   });
   const verifier = await ethers.deployContract("LacunaVerifier");
+  const innocence = await ethers.deployContract("LacunaInnocenceVerifier");
   const pool = await ethers.deployContract("LacunaPool", [
     await hasher.getAddress(),
     await verifier.getAddress(),
+    await innocence.getAddress(),
     treasury,
   ]);
   return { hasher, pool };
@@ -423,9 +427,11 @@ describe("Lacuna pool", function () {
       libraries: { PoseidonT3: await poseidon.getAddress() },
     });
     const verifier = await ethers.deployContract("LacunaVerifier");
+    const innocence = await ethers.deployContract("LacunaInnocenceVerifier");
     const pool = await ethers.deployContract("TreePool", [
       await hasher.getAddress(),
       await verifier.getAddress(),
+      await innocence.getAddress(),
       treasury.address,
       2,
     ]);
@@ -885,5 +891,137 @@ describe("Lacuna pool", function () {
     expect(await ethers.provider.getBalance(tipSigner.address) - tipBefore).to.equal(relayFee);
     expect(await pool.feeBalance(0)).to.equal(feesBefore + protocolFee);
     expect(await pool.poolBalance(0)).to.equal(0n);
+  });
+
+  it("records a proof of innocence and gates public unshields when required", async function () {
+    const [owner, treasury, aliceSigner, bobSigner] = await ethers.getSigners();
+    const { pool } = await deployCore(treasury.address);
+    const poolAddress = await pool.getAddress();
+    const alice = await createWallet();
+    const bob = await createWallet();
+    const gross = 10n ** 17n;
+    await shieldEth({
+      signer: aliceSigner,
+      pool: poolAddress,
+      gross,
+      npk: alice.npk,
+      blinding: randomBlinding(),
+      viewingPublic: alice.viewingPublic,
+    });
+    await shieldEth({
+      signer: bobSigner,
+      pool: poolAddress,
+      gross,
+      npk: bob.npk,
+      blinding: randomBlinding(),
+      viewingPublic: bob.viewingPublic,
+    });
+    const tree = await loadTree(ethers.provider, poolAddress);
+    const aliceNotes = await scan(ethers.provider, poolAddress, alice);
+    const bobNotes = await scan(ethers.provider, poolAddress, bob);
+    const aliceNote = aliceNotes[aliceNotes.length - 1];
+    const bobNote = bobNotes[bobNotes.length - 1];
+    const assoc = new NoteTree(await getHasher());
+    assoc.insert(aliceNote.commitment);
+    const path = assoc.path(0);
+    await pool.connect(owner).setInnocenceRoot(path.root);
+
+    try {
+      await proveInnocence({
+        innocenceRoot: path.root,
+        value: bobNote.value,
+        npk: bob.npk,
+        blinding: bobNote.blinding,
+        token: bobNote.token,
+        spendingKey: bob.spendingKey,
+        siblings: path.siblings,
+        indices: path.indices,
+      });
+      expect.fail("expected a note outside the association set to fail");
+    } catch (error: unknown) {
+      expect(String(error)).to.match(/Assert Failed|Error in template|innocence/i);
+    }
+
+    const proved = await submitProveInnocence({
+      signer: aliceSigner,
+      pool: poolAddress,
+      request: {
+        innocenceRoot: path.root,
+        value: aliceNote.value,
+        npk: alice.npk,
+        blinding: aliceNote.blinding,
+        token: aliceNote.token,
+        spendingKey: alice.spendingKey,
+        siblings: path.siblings,
+        indices: path.indices,
+      },
+    });
+    expect(await pool.poiOk(proved.nullifier)).to.equal(path.root);
+
+    await pool.connect(owner).setPoiRequired(true);
+    await expect(
+      submitTransact({
+        signer: bobSigner,
+        pool: poolAddress,
+        root: tree.tree(bobNote.treeNumber).path(bobNote.index).root,
+        token: 0n,
+        inputs: [await spendable(bob, bobNote, tree), emptySpend()],
+        outputs: [emptyOutput(), emptyOutput()],
+        ciphertexts: ["0x", "0x"],
+        publicAmount: bobNote.value,
+        recipient: treasury.address,
+      }),
+    ).to.be.revertedWithCustomError(pool, "BadPoi");
+
+    const change = aliceNote.value / 2n;
+    const rest = aliceNote.value - change;
+    const changeNote = outputOf(change, alice.npk, randomBlinding());
+    const restNote = outputOf(rest, alice.npk, randomBlinding());
+    await submitTransact({
+      signer: aliceSigner,
+      pool: poolAddress,
+      root: tree.tree(aliceNote.treeNumber).path(aliceNote.index).root,
+      token: 0n,
+      inputs: [await spendable(alice, aliceNote, tree), emptySpend()],
+      outputs: [changeNote, restNote],
+      ciphertexts: [
+        encryptNote({ value: change, blinding: changeNote.blinding, token: 0n }, alice.viewingPublic),
+        encryptNote({ value: rest, blinding: restNote.blinding, token: 0n }, alice.viewingPublic),
+      ],
+    });
+
+    const afterPrivate = (await scan(ethers.provider, poolAddress, alice)).filter((note) => !note.spent);
+    const spendNote = afterPrivate[afterPrivate.length - 1];
+    const assoc2 = new NoteTree(await getHasher());
+    assoc2.insert(spendNote.commitment);
+    const path2 = assoc2.path(0);
+    await pool.connect(owner).setInnocenceRoot(path2.root);
+    await submitProveInnocence({
+      signer: aliceSigner,
+      pool: poolAddress,
+      request: {
+        innocenceRoot: path2.root,
+        value: spendNote.value,
+        npk: alice.npk,
+        blinding: spendNote.blinding,
+        token: spendNote.token,
+        spendingKey: alice.spendingKey,
+        siblings: path2.siblings,
+        indices: path2.indices,
+      },
+    });
+    const latest = await loadTree(ethers.provider, poolAddress);
+    await submitTransact({
+      signer: aliceSigner,
+      pool: poolAddress,
+      root: latest.tree(spendNote.treeNumber).path(spendNote.index).root,
+      token: 0n,
+      inputs: [await spendable(alice, spendNote, latest), emptySpend()],
+      outputs: [emptyOutput(), emptyOutput()],
+      ciphertexts: ["0x", "0x"],
+      publicAmount: spendNote.value,
+      recipient: treasury.address,
+    });
+    await pool.connect(owner).setPoiRequired(false);
   });
 });

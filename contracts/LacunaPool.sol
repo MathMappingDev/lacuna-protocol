@@ -8,6 +8,7 @@ import {IERC721} from "@openzeppelin/contracts/token/ERC721/IERC721.sol";
 import {IERC721Receiver} from "@openzeppelin/contracts/token/ERC721/IERC721Receiver.sol";
 import {ILacunaHasher} from "./ILacunaHasher.sol";
 import {ILacunaVerifier} from "./ILacunaVerifier.sol";
+import {ILacunaInnocenceVerifier} from "./ILacunaInnocenceVerifier.sol";
 
 /// @title LacunaPool
 /// @notice Shared note pool. A shield records a commitment, not an amount.
@@ -34,6 +35,7 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
 
     ILacunaHasher public immutable hasher;
     ILacunaVerifier public immutable verifier;
+    ILacunaInnocenceVerifier public immutable innocenceVerifier;
     address public immutable treasury;
     address public owner;
     address public relay;
@@ -54,6 +56,12 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
     mapping(uint256 => uint256) public feeBalance;
     /// @dev Every root ever accepted. A later deposit cannot push an older proof out.
     mapping(uint256 => bool) public rootSeen;
+    /// @dev Root of the owner-published association set of innocent commitments.
+    uint256 public innocenceRoot;
+    /// @dev When set, a public unshield (including a relayed one) needs a matching PoI marker.
+    bool public poiRequired;
+    /// @dev nullifier => association-set root that was proved. A new root invalidates old markers.
+    mapping(uint256 => uint256) public poiOk;
 
     event Note(uint256 indexed treeNumber, uint256 indexed leafIndex, uint256 commitment, bytes ciphertext);
     event Nullified(uint256 indexed nullifier);
@@ -65,6 +73,9 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         uint256 protocolFee,
         uint256 relayFee
     );
+    event InnocenceRootUpdated(uint256 root);
+    event PoiRequired(bool required);
+    event Innocent(uint256 indexed nullifier, uint256 root);
 
     error BadValue();
     error BadRoot();
@@ -75,11 +86,18 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
     error CiphertextTooLarge();
     error NotTreasury();
     error FeeOnTransfer();
+    error BadPoi();
 
-    constructor(address hasher_, address verifier_, address treasury_) {
-        if (hasher_ == address(0) || verifier_ == address(0) || treasury_ == address(0)) revert BadValue();
+    constructor(address hasher_, address verifier_, address innocenceVerifier_, address treasury_) {
+        if (
+            hasher_ == address(0) ||
+            verifier_ == address(0) ||
+            innocenceVerifier_ == address(0) ||
+            treasury_ == address(0)
+        ) revert BadValue();
         hasher = ILacunaHasher(hasher_);
         verifier = ILacunaVerifier(verifier_);
+        innocenceVerifier = ILacunaInnocenceVerifier(innocenceVerifier_);
         treasury = treasury_;
         owner = msg.sender;
 
@@ -176,6 +194,37 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         shieldFeeBps = bps;
     }
 
+    /// @notice Merkle root of allowed commitments. Owner publishes this association set.
+    function setInnocenceRoot(uint256 root) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (root == 0 || root >= FIELD) revert BadValue();
+        innocenceRoot = root;
+        emit InnocenceRootUpdated(root);
+    }
+
+    /// @notice When true, public unshields need a proveInnocence marker for each spent nullifier.
+    function setPoiRequired(bool required) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (required && innocenceRoot == 0) revert BadPoi();
+        poiRequired = required;
+        emit PoiRequired(required);
+    }
+
+    /// @notice Prove a spent note sits in the current association set. Public signals: innocenceRoot, nullifier.
+    function proveInnocence(
+        uint256[2] calldata pA,
+        uint256[2][2] calldata pB,
+        uint256[2] calldata pC,
+        uint256[2] calldata pubSignals
+    ) external {
+        if (innocenceRoot == 0) revert BadPoi();
+        if (pubSignals[0] != innocenceRoot) revert BadPoi();
+        if (pubSignals[1] == 0 || pubSignals[1] >= FIELD) revert BadValue();
+        if (!innocenceVerifier.verifyProof(pA, pB, pC, pubSignals)) revert BadProof();
+        poiOk[pubSignals[1]] = pubSignals[0];
+        emit Innocent(pubSignals[1], pubSignals[0]);
+    }
+
     /// @notice Unshield fee in basis points. 20 is 0.20%. The maximum is 100, which is 1%.
     function setUnshieldFeeBps(uint256 bps) external {
         if (msg.sender != owner) revert NotOwner();
@@ -256,6 +305,7 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         if (pubSignals[1] == 0 && pubSignals[2] == 0) revert BadValue();
         if (pubSignals[16] != ciphertextCommitment(ciphertext0, ciphertext1)) revert BadProof();
         _checkPublic(pubSignals, nft1);
+        _requirePoi(pubSignals);
         _spend(pubSignals[1]);
         _spend(pubSignals[2]);
         if (pubSignals[1] != 0 && pubSignals[1] == pubSignals[2]) revert DoubleSpend();
@@ -284,6 +334,13 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         } else if (pub[7] == 0 || pub[7] > type(uint160).max) {
             revert BadValue();
         }
+    }
+
+    function _requirePoi(uint256[17] calldata pub) internal view {
+        if (!poiRequired) return;
+        if (pub[5] == 0 && pub[6] == 0 && pub[11] == 0) return;
+        if (pub[1] != 0 && poiOk[pub[1]] != innocenceRoot) revert BadPoi();
+        if (pub[2] != 0 && poiOk[pub[2]] != innocenceRoot) revert BadPoi();
     }
 
     function _checkFee(uint256 amount, uint256 fee, uint256 relayFee) internal view {

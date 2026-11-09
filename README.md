@@ -10,10 +10,11 @@ The deploy script publishes these contracts, in order, from the wallet in `.env`
 
 1. `PoseidonT3`, the hash library
 2. `LacunaHasher`, linked to that library
-3. `LacunaVerifier`, the proof checker that matches the key shipped in this repo
-4. `LacunaPool`, the note pool
-5. `LacunaRelay`, the contract that runs calls and shields the results
-6. One call to `setRelay`, which names the relay. That name can be set once.
+3. `LacunaVerifier`, the transact proof checker that matches the key shipped in this repo
+4. `LacunaInnocenceVerifier`, the proof-of-innocence checker
+5. `LacunaPool`, the note pool
+6. `LacunaRelay`, the contract that runs calls and shields the results
+7. One call to `setRelay`, which names the relay. That name can be set once.
 
 The deployer wallet becomes the owner and, unless you set another address, the treasury.
 
@@ -64,7 +65,13 @@ Private addresses from the SDK start with `0LcnZK`, then the note key and viewin
 
 The SDK writes the secrets of every output note to `lacuna-output-secrets.json` before it broadcasts. That file can spend nothing by itself, but it can identify the notes. Do not commit it.
 
-The verifier in `contracts/LacunaVerifier.sol` matches `circuits/build/transact_final.zkey`. Deploy this repository as it is. Rebuilding the circuit creates a new verifier, and that verifier has to be deployed again. Do not deploy an older commit of this repository. The first deployment has to be this version.
+The verifier in `contracts/LacunaVerifier.sol` matches `circuits/build/transact_final.zkey`. `LacunaInnocenceVerifier.sol` matches `circuits/build/innocence_final.zkey`. Deploy this repository as it is. Rebuilding a circuit creates a new verifier, and that verifier has to be deployed again. Do not deploy an older commit of this repository. The first deployment has to be this version.
+
+## Proof of innocence
+
+The transact circuit already proves a note is in the pool. Proof of innocence is a second Groth16 circuit: the same spent note (via its nullifier) sits in an association set of allowed commitments. The owner publishes that set's Merkle root with `setInnocenceRoot`. `proveInnocence` records a marker for that nullifier and root.
+
+`setPoiRequired(true)` then refuses a **public unshield** (including a relayed one) unless those markers match the current root. Private sends do not need a proof. An empty set plus `poiRequired` bricks withdrawals — publish a real root first. The proving key is a single-machine setup, same as transact.
 
 ## Checks before a deploy
 

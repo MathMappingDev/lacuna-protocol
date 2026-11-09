@@ -142,8 +142,8 @@ contract TestPosition {
 contract TreePool is LacunaPool {
     uint256 private immutable cap;
 
-    constructor(address hasher_, address verifier_, address treasury_, uint256 cap_)
-        LacunaPool(hasher_, verifier_, treasury_)
+    constructor(address hasher_, address verifier_, address innocenceVerifier_, address treasury_, uint256 cap_)
+        LacunaPool(hasher_, verifier_, innocenceVerifier_, treasury_)
     {
         if (cap_ == 0 || cap_ > (1 << LEVELS)) revert BadValue();
         cap = cap_;
