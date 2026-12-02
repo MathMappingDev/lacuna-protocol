@@ -53,6 +53,7 @@ export type ShieldPlan = {
   nft?: boolean;
   ownerHash: bigint;
   ciphertext: string;
+  minAmount?: bigint;
 };
 
 const LOG_SPAN = 9_000;
@@ -82,7 +83,7 @@ export function callCommitment(calls: ContractCall[], shields: ShieldPlan[]): bi
   const encoded = AbiCoder.defaultAbiCoder().encode(
     [
       "tuple(address target, uint256 value, bytes data)[]",
-      "tuple(address token, uint256 tokenId, bool nft, uint256 ownerHash, bytes ciphertext)[]",
+      "tuple(address token, uint256 tokenId, bool nft, uint256 ownerHash, bytes ciphertext, uint256 minAmount)[]",
     ],
     [
       calls.map((call) => [call.target, call.value, call.data]),
@@ -92,6 +93,7 @@ export function callCommitment(calls: ContractCall[], shields: ShieldPlan[]): bi
         shield.nft ?? false,
         shield.ownerHash,
         shield.ciphertext,
+        shield.minAmount ?? 0n,
       ]),
     ],
   );
@@ -291,10 +293,12 @@ export async function submitTransact(input: {
     npk: note.npk.toString(),
     ciphertext: input.ciphertexts[index],
   }));
-  appendFileSync(
-    input.secretFile ?? "lacuna-output-secrets.json",
-    `${JSON.stringify({ savedAt: new Date().toISOString(), outputs })}\n`,
-  );
+  if (input.secretFile) {
+    appendFileSync(
+      input.secretFile,
+      `${JSON.stringify({ savedAt: new Date().toISOString(), outputs })}\n`,
+    );
+  }
   const tx = await contract.transact(
     proof.pA,
     proof.pB,

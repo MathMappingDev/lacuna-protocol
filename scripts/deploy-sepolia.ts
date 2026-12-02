@@ -9,7 +9,9 @@ async function main() {
 
   const balance = await ethers.provider.getBalance(deployer.address);
   const treasury = process.env.TREASURY_ADDRESS || deployer.address;
+  const owner = process.env.OWNER_ADDRESS || deployer.address;
   if (!ethers.isAddress(treasury)) throw new Error("TREASURY_ADDRESS is not an address");
+  if (!ethers.isAddress(owner)) throw new Error("OWNER_ADDRESS is not an address");
   if (balance === 0n) {
     throw new Error(`Deployer ${deployer.address} has no Sepolia ETH`);
   }
@@ -17,6 +19,7 @@ async function main() {
   console.log("Deployer", deployer.address);
   console.log("Balance", ethers.formatEther(balance), "ETH");
   console.log("Treasury", treasury);
+  console.log("Owner", owner);
 
   const poseidon = await ethers.deployContract("PoseidonT3");
   await poseidon.waitForDeployment();
@@ -33,17 +36,25 @@ async function main() {
     await verifier.getAddress(),
     await innocenceVerifier.getAddress(),
     treasury,
+    owner,
   ]);
   await pool.waitForDeployment();
   const relay = await ethers.deployContract("LacunaRelay", [await pool.getAddress()]);
   await relay.waitForDeployment();
-  const setRelay = await pool.setRelay(await relay.getAddress());
-  await setRelay.wait();
+  let setRelayTx = "";
+  if (owner.toLowerCase() === deployer.address.toLowerCase()) {
+    const setRelay = await pool.setRelay(await relay.getAddress());
+    await setRelay.wait();
+    setRelayTx = setRelay.hash;
+  } else {
+    console.log("Owner must call setRelay with", await relay.getAddress());
+  }
 
   const deployed = {
     network: network.name,
     chainId: Number((await ethers.provider.getNetwork()).chainId),
     deployer: deployer.address,
+    owner,
     treasury,
     poseidon: await poseidon.getAddress(),
     hasher: await hasher.getAddress(),
@@ -51,7 +62,7 @@ async function main() {
     innocenceVerifier: await innocenceVerifier.getAddress(),
     pool: await pool.getAddress(),
     relay: await relay.getAddress(),
-    setRelayTx: setRelay.hash,
+    setRelayTx,
   };
 
   mkdirSync("deployments", { recursive: true });

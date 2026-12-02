@@ -37,11 +37,13 @@ async function deployCore(treasury: string) {
   });
   const verifier = await ethers.deployContract("LacunaVerifier");
   const innocence = await ethers.deployContract("LacunaInnocenceVerifier");
+  const [owner] = await ethers.getSigners();
   const pool = await ethers.deployContract("LacunaPool", [
     await hasher.getAddress(),
     await verifier.getAddress(),
     await innocence.getAddress(),
     treasury,
+    owner.address,
   ]);
   return { hasher, pool };
 }
@@ -58,11 +60,16 @@ describe("Lacuna pool", function () {
     expect(await pool.owner()).to.equal(owner.address);
     expect(await pool.shieldFeeBps()).to.equal(20n);
     expect(await pool.unshieldFeeBps()).to.equal(20n);
-    await pool.connect(owner).setShieldFeeBps(0);
     await pool.connect(owner).setShieldFeeBps(100);
+    await expect(pool.applyShieldFee()).to.be.revertedWithCustomError(pool, "Timelock");
+    await ethers.provider.send("evm_increaseTime", [3 * 24 * 60 * 60]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.applyShieldFee();
     expect(await pool.shieldFeeBps()).to.equal(100n);
-    await pool.connect(owner).setUnshieldFeeBps(0);
     await pool.connect(owner).setUnshieldFeeBps(100);
+    await ethers.provider.send("evm_increaseTime", [3 * 24 * 60 * 60]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.applyUnshieldFee();
     expect(await pool.unshieldFeeBps()).to.equal(100n);
     await expect(pool.connect(owner).setShieldFeeBps(101)).to.be.revertedWithCustomError(pool, "BadFee");
     await expect(pool.connect(owner).setUnshieldFeeBps(101)).to.be.revertedWithCustomError(pool, "BadFee");
@@ -224,6 +231,7 @@ describe("Lacuna pool", function () {
         nft: false,
         ownerHash: await hash2(alice.npk, reshieldBlinding),
         ciphertext: reshieldCiphertext,
+        minAmount: bounced,
       },
     ];
     expect(await pool.callCommitment(bounceCalls, bounceShields)).to.equal(callCommitment(bounceCalls, bounceShields));
@@ -382,8 +390,8 @@ describe("Lacuna pool", function () {
       },
     ];
     const shields = [
-      { token: tokenOutAddress, tokenId: 0n, nft: false, ownerHash: await hash2(alice.npk, boughtBlinding), ciphertext: boughtCiphertext },
-      { token: tokenInAddress, tokenId: 0n, nft: false, ownerHash: await hash2(alice.npk, leftoverBlinding), ciphertext: leftoverCiphertext },
+      { token: tokenOutAddress, tokenId: 0n, nft: false, ownerHash: await hash2(alice.npk, boughtBlinding), ciphertext: boughtCiphertext, minAmount: amountOut },
+      { token: tokenInAddress, tokenId: 0n, nft: false, ownerHash: await hash2(alice.npk, leftoverBlinding), ciphertext: leftoverCiphertext, minAmount: 0n },
     ];
     expect(await pool.callCommitment(calls, shields)).to.equal(callCommitment(calls, shields));
     const proof = await proveTransact({
@@ -412,7 +420,9 @@ describe("Lacuna pool", function () {
     expect(notes[0].token).to.equal(BigInt(tokenOutAddress));
     expect(await tokenOut.balanceOf(relayAddress)).to.equal(0n);
     expect(await tokenIn.balanceOf(relayAddress)).to.equal(0n);
-    expect(await bonus.balanceOf(relayAddress)).to.equal(1n);
+    const executor = await relay.executorAddress(ethers.toBeHex(proof.pubSignals[1], 32));
+    expect(await bonus.balanceOf(executor)).to.equal(1n);
+    expect(await bonus.balanceOf(relayAddress)).to.equal(0n);
     expect(await tokenOut.balanceOf(treasury.address)).to.equal(0n);
     expect(await pool.feeBalance(BigInt(tokenOutAddress))).to.equal(0n);
   });
@@ -426,11 +436,13 @@ describe("Lacuna pool", function () {
     });
     const verifier = await ethers.deployContract("LacunaVerifier");
     const innocence = await ethers.deployContract("LacunaInnocenceVerifier");
+    const [owner] = await ethers.getSigners();
     const pool = await ethers.deployContract("TreePool", [
       await hasher.getAddress(),
       await verifier.getAddress(),
       await innocence.getAddress(),
       treasury.address,
+      owner.address,
       2,
     ]);
     const poolAddress = await pool.getAddress();
@@ -568,7 +580,7 @@ describe("Lacuna pool", function () {
         ]),
       },
     ];
-    const shields = [{ token: lpAddress, tokenId: 0n, nft: false, ownerHash: await hash2(alice.npk, lpBlinding), ciphertext: lpCiphertext }];
+    const shields = [{ token: lpAddress, tokenId: 0n, nft: false, ownerHash: await hash2(alice.npk, lpBlinding), ciphertext: lpCiphertext, minAmount: minted }];
     const proof = await proveTransact({
       root: rootA,
       token: BigInt(tokenAAddress),
@@ -729,6 +741,7 @@ describe("Lacuna pool", function () {
         nft: true,
         ownerHash: await hash2(alice.npk, returnedBlinding),
         ciphertext: returnedCiphertext,
+        minAmount: 0n,
       },
     ];
     const proof = await proveTransact({
@@ -844,8 +857,18 @@ describe("Lacuna pool", function () {
     const relayFee = 10n ** 15n;
     const protocolFee = splitGross(note.value, await pool.unshieldFeeBps()).fee;
     const publicNet = note.value - relayFee - protocolFee;
+    const tipBlinding = randomBlinding();
     const calls = [{ target: await sink.getAddress(), value: 0n, data: sink.interface.encodeFunctionData("bounce") }];
-    const shields: [] = [];
+    const shields = [
+      {
+        token: ethers.ZeroAddress,
+        tokenId: 0n,
+        nft: false,
+        ownerHash: await hash2(alice.npk, tipBlinding),
+        ciphertext: encryptNote({ value: publicNet, blinding: tipBlinding, token: 0n }, alice.viewingPublic),
+        minAmount: publicNet,
+      },
+    ];
     const bypass = await proveTransact({
       root: tree.tree(note.treeNumber).path(note.index).root,
       token: 0n,
@@ -884,10 +907,10 @@ describe("Lacuna pool", function () {
     const feesBefore = await pool.feeBalance(0);
     const toTip = await proveTransact({ ...shared, relayRecipient: BigInt(tipSigner.address) });
     await relay.transactAndCall(toTip.pA, toTip.pB, toTip.pC, toTip.pubSignals, "0x", "0x", noNft, noNft, calls, shields);
-    expect(await ethers.provider.getBalance(relayAddress) - relayBefore).to.equal(publicNet);
+    expect(await ethers.provider.getBalance(relayAddress) - relayBefore).to.equal(0n);
     expect(await ethers.provider.getBalance(tipSigner.address) - tipBefore).to.equal(relayFee);
     expect(await pool.feeBalance(0)).to.equal(feesBefore + protocolFee);
-    expect(await pool.poolBalance(0)).to.equal(0n);
+    expect(await pool.poolBalance(0)).to.equal(publicNet);
   });
 
   it("records a proof of innocence and gates public unshields when required", async function () {
@@ -922,6 +945,10 @@ describe("Lacuna pool", function () {
     assoc.insert(aliceNote.commitment);
     const path = assoc.path(0);
     await pool.connect(owner).setInnocenceRoot(path.root);
+    await expect(pool.applyPoi()).to.be.revertedWithCustomError(pool, "Timelock");
+    await ethers.provider.send("evm_increaseTime", [3 * 24 * 60 * 60]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.applyPoi();
 
     try {
       await proveInnocence({
@@ -956,6 +983,9 @@ describe("Lacuna pool", function () {
     expect(await pool.poiOk(proved.nullifier)).to.equal(path.root);
 
     await pool.connect(owner).setPoiRequired(true);
+    await ethers.provider.send("evm_increaseTime", [3 * 24 * 60 * 60]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.applyPoi();
     await expect(
       submitTransact({
         signer: bobSigner,
@@ -993,6 +1023,9 @@ describe("Lacuna pool", function () {
     assoc2.insert(spendNote.commitment);
     const path2 = assoc2.path(0);
     await pool.connect(owner).setInnocenceRoot(path2.root);
+    await ethers.provider.send("evm_increaseTime", [3 * 24 * 60 * 60]);
+    await ethers.provider.send("evm_mine", []);
+    await pool.applyPoi();
     await submitProveInnocence({
       signer: aliceSigner,
       pool: poolAddress,

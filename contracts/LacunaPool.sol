@@ -88,19 +88,33 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
     error FeeOnTransfer();
     error BadPoi();
     error NotRelay();
+    error Timelock();
 
-    constructor(address hasher_, address verifier_, address innocenceVerifier_, address treasury_) {
+    uint256 public constant CHANGE_DELAY = 3 days;
+    uint256 public pendingShieldFeeBps;
+    uint256 public shieldFeeEta;
+    bool public shieldFeePending;
+    uint256 public pendingUnshieldFeeBps;
+    uint256 public unshieldFeeEta;
+    bool public unshieldFeePending;
+    uint256 public pendingInnocenceRoot;
+    bool public pendingPoiRequired;
+    bool public poiPending;
+    uint256 public poiEta;
+
+    constructor(address hasher_, address verifier_, address innocenceVerifier_, address treasury_, address owner_) {
         if (
             hasher_ == address(0) ||
             verifier_ == address(0) ||
             innocenceVerifier_ == address(0) ||
-            treasury_ == address(0)
+            treasury_ == address(0) ||
+            owner_ == address(0)
         ) revert BadValue();
         hasher = ILacunaHasher(hasher_);
         verifier = ILacunaVerifier(verifier_);
         innocenceVerifier = ILacunaInnocenceVerifier(innocenceVerifier_);
         treasury = treasury_;
-        owner = msg.sender;
+        owner = owner_;
 
         zeros[0] = 0;
         filledSubtrees[0] = 0;
@@ -173,6 +187,8 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         bool nft;
         uint256 ownerHash;
         bytes ciphertext;
+        /// @dev Revert unless the relay gained at least this much of `token`. Bound by externalHash.
+        uint256 minAmount;
     }
 
     /// @notice The ERC-721 a public exit sends. Empty when that exit is ETH or an ERC-20.
@@ -187,28 +203,75 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         return uint256(keccak256(abi.encode(calls, shields))) % FIELD;
     }
 
-    /// @notice Shield fee in basis points. 20 is 0.20%. The maximum is 100, which is 1%.
+    /// @notice Schedule a shield fee in basis points. 20 is 0.20%. The maximum is 100, which is 1%.
+    ///         The new rate applies only after `CHANGE_DELAY`, when anyone calls `applyShieldFee`.
     function setShieldFeeBps(uint256 bps) external {
         if (msg.sender != owner) revert NotOwner();
         if (bps > MAX_FEE_BPS) revert BadFee();
-        emit ShieldFeeUpdated(shieldFeeBps, bps);
-        shieldFeeBps = bps;
+        pendingShieldFeeBps = bps;
+        shieldFeeEta = block.timestamp + CHANGE_DELAY;
+        shieldFeePending = true;
     }
 
-    /// @notice Merkle root of allowed commitments. Owner publishes this association set.
+    function applyShieldFee() external {
+        if (!shieldFeePending || block.timestamp < shieldFeeEta) revert Timelock();
+        emit ShieldFeeUpdated(shieldFeeBps, pendingShieldFeeBps);
+        shieldFeeBps = pendingShieldFeeBps;
+        shieldFeePending = false;
+    }
+
+    /// @notice Schedule an unshield fee. Same delay and cap as the shield fee.
+    function setUnshieldFeeBps(uint256 bps) external {
+        if (msg.sender != owner) revert NotOwner();
+        if (bps > MAX_FEE_BPS) revert BadFee();
+        pendingUnshieldFeeBps = bps;
+        unshieldFeeEta = block.timestamp + CHANGE_DELAY;
+        unshieldFeePending = true;
+    }
+
+    function applyUnshieldFee() external {
+        if (!unshieldFeePending || block.timestamp < unshieldFeeEta) revert Timelock();
+        emit UnshieldFeeUpdated(unshieldFeeBps, pendingUnshieldFeeBps);
+        unshieldFeeBps = pendingUnshieldFeeBps;
+        unshieldFeePending = false;
+    }
+
+    /// @notice Schedule a new association-set root. It goes live only after `CHANGE_DELAY`.
     function setInnocenceRoot(uint256 root) external {
         if (msg.sender != owner) revert NotOwner();
         if (root == 0 || root >= FIELD) revert BadValue();
-        innocenceRoot = root;
-        emit InnocenceRootUpdated(root);
+        pendingInnocenceRoot = root;
+        if (!poiPending) pendingPoiRequired = poiRequired;
+        poiPending = true;
+        poiEta = block.timestamp + CHANGE_DELAY;
     }
 
-    /// @notice When true, public unshields need a proveInnocence marker for each spent nullifier.
+    /// @notice Schedule the exit gate. Turning it off is immediate. Turning it on waits `CHANGE_DELAY`.
     function setPoiRequired(bool required) external {
         if (msg.sender != owner) revert NotOwner();
-        if (required && innocenceRoot == 0) revert BadPoi();
-        poiRequired = required;
-        emit PoiRequired(required);
+        if (!required) {
+            poiRequired = false;
+            pendingPoiRequired = false;
+            emit PoiRequired(false);
+            return;
+        }
+        if (innocenceRoot == 0 && pendingInnocenceRoot == 0) revert BadPoi();
+        pendingPoiRequired = true;
+        if (pendingInnocenceRoot == 0) pendingInnocenceRoot = innocenceRoot;
+        poiPending = true;
+        poiEta = block.timestamp + CHANGE_DELAY;
+    }
+
+    /// @notice Apply a scheduled association root and gate after the delay. Anyone may call this.
+    function applyPoi() external {
+        if (!poiPending || block.timestamp < poiEta) revert Timelock();
+        if (pendingInnocenceRoot != 0) {
+            innocenceRoot = pendingInnocenceRoot;
+            emit InnocenceRootUpdated(innocenceRoot);
+        }
+        poiRequired = pendingPoiRequired;
+        poiPending = false;
+        emit PoiRequired(poiRequired);
     }
 
     /// @notice Prove a spent note sits in the current association set. Public signals: innocenceRoot, nullifier.
@@ -224,14 +287,6 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         if (!innocenceVerifier.verifyProof(pA, pB, pC, pubSignals)) revert BadProof();
         poiOk[pubSignals[1]] = pubSignals[0];
         emit Innocent(pubSignals[1], pubSignals[0]);
-    }
-
-    /// @notice Unshield fee in basis points. 20 is 0.20%. The maximum is 100, which is 1%.
-    function setUnshieldFeeBps(uint256 bps) external {
-        if (msg.sender != owner) revert NotOwner();
-        if (bps > MAX_FEE_BPS) revert BadFee();
-        emit UnshieldFeeUpdated(unshieldFeeBps, bps);
-        unshieldFeeBps = bps;
     }
 
     /// @param ownerHash poseidon(npk, blinding). The note key itself stays off the chain.

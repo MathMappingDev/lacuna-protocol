@@ -31,7 +31,7 @@ In a single transaction the relay does the following:
 
 1. **Unshield.** The pool checks the Groth16 proof and pays the public amount to the relay. The unshield fee applies (default 0.20%). If the owner has turned on proof of innocence, each spent nullifier also needs a `proveInnocence` marker against the current association-set root. That marker is a separate transaction before the swap.
 2. **Calls.** The relay runs the named calls, in order, against the DEX or router. Those calls cannot hit the pool or the relay itself.
-3. **Re-shield.** For each named token, the relay measures what it **gained in this transaction** and shields that full amount back into a new note. This return does not pay the shield fee. The only protocol fee on the swap is the unshield fee on the way out.
+3. **Re-shield.** The calls run from a fresh executor. For each named token, the relay measures what that executor gained and shields it back into a new note, as long as the gain is at least the `minAmount` named in the proof. This return does not pay the shield fee. The only protocol fee on the swap is the unshield fee on the way out. ETH and the token that was unshielded must be fully spent or named; otherwise the transaction reverts.
 4. **Leftover.** A token that arrives but was **not named** in the proof stays on the relay. A later call can take it. That is why leftover of the input token must be listed even if the expected leftover is zero.
 
 If any DEX call fails, the whole transaction reverts. No notes are spent and nothing is unshielded.
@@ -68,7 +68,7 @@ Name every token the calls should return, including leftover of the token sold.
 | --- | --- |
 | Bought token | Shielded back to the user as a new note |
 | Leftover of the sold token | Shielded back if any amount remains on the relay |
-| Not named | Stays on the relay; a later call can take it |
+| Not named | Stays on that transaction's executor. A later transaction cannot take it |
 
 ---
 

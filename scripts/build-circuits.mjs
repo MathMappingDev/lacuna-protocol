@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
@@ -20,9 +20,8 @@ const innocenceWasm = path.join(buildDir, "innocence_js/innocence.wasm");
 const innocenceZkey = path.join(buildDir, "innocence_final.zkey");
 const innocenceVerifierPath = path.join(root, "contracts/LacunaInnocenceVerifier.sol");
 
-function newer(source, target) {
-  if (!existsSync(target)) return true;
-  return statSync(source).mtimeMs > statSync(target).mtimeMs;
+function missing(target) {
+  return !existsSync(target);
 }
 
 async function download(url, destination) {
@@ -35,7 +34,7 @@ async function circomBinary() {
   const destination = path.join(toolsDir, "circom");
   if (existsSync(destination)) return destination;
   mkdirSync(toolsDir, { recursive: true });
-  const release = await fetch("https://api.github.com/repos/iden3/circom/releases/latest", {
+  const release = await fetch("https://api.github.com/repos/iden3/circom/releases/tags/v2.2.3", {
     headers: { "user-agent": "lacuna-protocol", accept: "application/vnd.github+json" },
   }).then((response) => response.json());
   const asset = release.assets.find((item) => /macos.*arm64|darwin.*arm64|macos-arm64/i.test(item.name))
@@ -99,14 +98,14 @@ async function exportVerifier(snarkjs, zkey, destination, contractName) {
 async function main() {
   mkdirSync(buildDir, { recursive: true });
   const transactReady =
-    !newer(circuit, finalZkey) &&
-    existsSync(wasm) &&
-    existsSync(verifierPath) &&
+    !missing(finalZkey) &&
+    !missing(wasm) &&
+    !missing(verifierPath) &&
     readFileSync(verifierPath, "utf8").includes("vk_alpha");
   const innocenceReady =
-    existsSync(innocenceWasm) &&
-    existsSync(innocenceZkey) &&
-    existsSync(innocenceVerifierPath) &&
+    !missing(innocenceWasm) &&
+    !missing(innocenceZkey) &&
+    !missing(innocenceVerifierPath) &&
     readFileSync(innocenceVerifierPath, "utf8").includes("vk_alpha");
   if (transactReady && innocenceReady) {
     console.log("Circuit artifacts are up to date");
@@ -122,7 +121,7 @@ async function main() {
       process.exit(0);
       return;
     }
-  } else if (existsSync(innocenceCircuit) && (!existsSync(innocenceZkey) || newer(innocenceCircuit, innocenceZkey))) {
+  } else if (existsSync(innocenceCircuit) && missing(innocenceZkey)) {
     const circom = await circomBinary();
     execFileSync(
       circom,

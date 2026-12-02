@@ -38,8 +38,10 @@ export function parseAddress(address: string): { npk: bigint; viewingPublic: Uin
   const body = address.slice(ADDRESS_PREFIX.length, ADDRESS_PREFIX.length + ADDRESS_BODY);
   const checksum = address.slice(ADDRESS_PREFIX.length + ADDRESS_BODY);
   if (checksum !== checksumOf(body)) throw new Error("Lacuna address checksum does not match");
+  const npk = BigInt(`0x${body.slice(0, 64)}`);
+  if (npk === 0n || npk >= FIELD) throw new Error("Lacuna address note key is outside the field");
   return {
-    npk: BigInt(`0x${body.slice(0, 64)}`),
+    npk,
     viewingPublic: getBytes(`0x${body.slice(64)}`),
   };
 }
