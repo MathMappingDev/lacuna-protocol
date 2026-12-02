@@ -59,6 +59,10 @@ contract TestSink {
         (bool ok, ) = msg.sender.call{value: back}("");
         require(ok, "bounce");
     }
+
+    function sell(address tokenOut, uint256 amountOut) external payable {
+        TestToken(tokenOut).transfer(msg.sender, amountOut);
+    }
 }
 
 /// @notice Pulls one token and pays another, plus one unit of a bonus token when one is set.
