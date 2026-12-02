@@ -10,7 +10,8 @@ import {LacunaPool} from "./LacunaPool.sol";
 
 /// @notice Submits a Lacuna proof whose public output is this contract, runs the
 ///         call list named in that proof, then shields the tokens named in the proof.
-///         Each shielded ERC-20 amount is only the balance gained during this transaction.
+///         Each shielded ERC-20 amount is only the balance gained during this transaction,
+///         and that return pays no shield fee.
 ///         An ERC-721 is shielded only when this contract receives it during the transaction.
 ///         A token that is not named stays on this contract. The calls never receive
 ///         the pool's other notes.
@@ -120,12 +121,12 @@ contract LacunaRelay is ReentrancyGuard, IERC721Receiver {
 
     function _shield(LacunaPool.ShieldPlan calldata plan, uint256 amount) internal {
         if (plan.token == address(0)) {
-            pool.shieldETH{value: amount}(plan.ownerHash, plan.ciphertext);
+            pool.reshieldETH{value: amount}(plan.ownerHash, plan.ciphertext);
             return;
         }
         IERC20(plan.token).safeApprove(address(pool), 0);
         IERC20(plan.token).safeApprove(address(pool), amount);
-        pool.shieldERC20(plan.token, amount, plan.ownerHash, plan.ciphertext);
+        pool.reshieldERC20(plan.token, amount, plan.ownerHash, plan.ciphertext);
         IERC20(plan.token).safeApprove(address(pool), 0);
     }
 

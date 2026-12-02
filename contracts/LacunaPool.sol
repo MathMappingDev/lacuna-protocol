@@ -87,6 +87,7 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
     error NotTreasury();
     error FeeOnTransfer();
     error BadPoi();
+    error NotRelay();
 
     constructor(address hasher_, address verifier_, address innocenceVerifier_, address treasury_) {
         if (
@@ -258,6 +259,31 @@ contract LacunaPool is ReentrancyGuard, IERC721Receiver {
         _shield(token, ownerHash, net, ciphertext);
         feeBalance[tokenIdOf(token)] += fee;
         emit Shielded(msg.sender, token, amount, fee);
+    }
+
+    /// @notice Shield the full amount the relay gained from a call. No shield fee.
+    ///         A normal deposit still pays `shieldFeeBps`. Only the named relay can call this.
+    function reshieldETH(uint256 ownerHash, bytes calldata ciphertext) external payable nonReentrant {
+        if (msg.sender != relay) revert NotRelay();
+        if (msg.value == 0 || msg.value >= MAX_AMOUNT) revert BadValue();
+        _shield(ETH, ownerHash, msg.value, ciphertext);
+        emit Shielded(msg.sender, ETH, msg.value, 0);
+    }
+
+    /// @notice Shield the full ERC-20 amount the relay gained from a call. No shield fee.
+    function reshieldERC20(
+        address token,
+        uint256 amount,
+        uint256 ownerHash,
+        bytes calldata ciphertext
+    ) external nonReentrant {
+        if (msg.sender != relay) revert NotRelay();
+        if (token == ETH || amount == 0 || amount >= MAX_AMOUNT) revert BadValue();
+        uint256 beforeBalance = IERC20(token).balanceOf(address(this));
+        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
+        if (IERC20(token).balanceOf(address(this)) - beforeBalance != amount) revert FeeOnTransfer();
+        _shield(token, ownerHash, amount, ciphertext);
+        emit Shielded(msg.sender, token, amount, 0);
     }
 
     /// @notice Shield one ERC-721. The note value is 1 and there is no percentage fee.

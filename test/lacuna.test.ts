@@ -209,12 +209,11 @@ describe("Lacuna pool", function () {
     const swapChange = aliceNotes[0].value - swapGross;
     const swapChangeNote = outputOf(swapChange, alice.npk, randomBlinding());
     const bounced = (swapOut.net * 9n) / 10n;
-    const reshield = splitGross(bounced);
     const reshieldBlinding = randomBlinding();
     const sinkAddress = await sink.getAddress();
     const bounceData = sink.interface.encodeFunctionData("bounce");
     const reshieldCiphertext = encryptNote(
-      { value: reshield.net, blinding: reshieldBlinding, token: 0n },
+      { value: bounced, blinding: reshieldBlinding, token: 0n },
       alice.viewingPublic,
     );
     const bounceCalls = [{ target: sinkAddress, value: swapOut.net, data: bounceData }];
@@ -272,7 +271,7 @@ describe("Lacuna pool", function () {
       bounceShields,
     );
     const afterRelay = (await scan(ethers.provider, poolAddress, alice)).filter((note) => !note.spent);
-    expect(afterRelay.map((note) => note.value).sort()).to.deep.equal([swapChange, reshield.net].sort());
+    expect(afterRelay.map((note) => note.value).sort()).to.deep.equal([swapChange, bounced].sort());
 
     const token = await ethers.deployContract("TestToken");
     const tokenAddress = await token.getAddress();
@@ -354,11 +353,10 @@ describe("Lacuna pool", function () {
     const note = (await scan(ethers.provider, poolAddress, alice)).find((item) => !item.spent);
     if (!note) throw new Error("missing note");
     const exit = splitGross(note.value, await pool.unshieldFeeBps());
-    const bought = splitGross(amountOut);
     const boughtBlinding = randomBlinding();
     const leftoverBlinding = randomBlinding();
     const boughtCiphertext = encryptNote(
-      { value: bought.net, blinding: boughtBlinding, token: BigInt(tokenOutAddress) },
+      { value: amountOut, blinding: boughtBlinding, token: BigInt(tokenOutAddress) },
       alice.viewingPublic,
     );
     const leftoverCiphertext = encryptNote(
@@ -410,13 +408,13 @@ describe("Lacuna pool", function () {
     await relay.transactAndCall(proof.pA, proof.pB, proof.pC, proof.pubSignals, "0x", "0x", noNft, noNft, calls, shields);
 
     const notes = (await scan(ethers.provider, poolAddress, alice)).filter((item) => !item.spent);
-    expect(notes.map((item) => item.value)).to.deep.equal([bought.net]);
+    expect(notes.map((item) => item.value)).to.deep.equal([amountOut]);
     expect(notes[0].token).to.equal(BigInt(tokenOutAddress));
     expect(await tokenOut.balanceOf(relayAddress)).to.equal(0n);
     expect(await tokenIn.balanceOf(relayAddress)).to.equal(0n);
     expect(await bonus.balanceOf(relayAddress)).to.equal(1n);
     expect(await tokenOut.balanceOf(treasury.address)).to.equal(0n);
-    expect(await pool.feeBalance(BigInt(tokenOutAddress))).to.equal(bought.fee);
+    expect(await pool.feeBalance(BigInt(tokenOutAddress))).to.equal(0n);
   });
 
   it("opens the next tree and still spends a note from the finished one", async function () {
@@ -549,10 +547,9 @@ describe("Lacuna pool", function () {
     const exitA = splitGross(noteA.value, feeBps);
     const exitB = splitGross(noteB.value, feeBps);
     const minted = 1_000n;
-    const lpNote = splitGross(minted);
     const lpBlinding = randomBlinding();
     const lpCiphertext = encryptNote(
-      { value: lpNote.net, blinding: lpBlinding, token: BigInt(lpAddress) },
+      { value: minted, blinding: lpBlinding, token: BigInt(lpAddress) },
       alice.viewingPublic,
     );
     const calls = [
@@ -591,13 +588,13 @@ describe("Lacuna pool", function () {
     });
     await relay.transactAndCall(proof.pA, proof.pB, proof.pC, proof.pubSignals, "0x", "0x", noNft, noNft, calls, shields);
     const left = (await scan(ethers.provider, poolAddress, alice)).filter((note) => !note.spent);
-    expect(left.map((note) => note.value)).to.deep.equal([lpNote.net]);
+    expect(left.map((note) => note.value)).to.deep.equal([minted]);
     expect(left[0].token).to.equal(BigInt(lpAddress));
     expect(await lp.balanceOf(relayAddress)).to.equal(0n);
     expect(await tokenA.balanceOf(relayAddress)).to.equal(0n);
     expect(await tokenB.balanceOf(relayAddress)).to.equal(0n);
     expect(await lp.balanceOf(treasury.address)).to.equal(0n);
-    expect(await pool.feeBalance(BigInt(lpAddress))).to.equal(lpNote.fee);
+    expect(await pool.feeBalance(BigInt(lpAddress))).to.equal(0n);
   });
 
   it("shields, sends, and unshields an NFT, and returns one from a position call", async function () {

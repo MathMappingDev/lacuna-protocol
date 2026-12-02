@@ -18,7 +18,7 @@ The deploy script publishes these contracts, in order, from the wallet in `.env`
 
 The deployer wallet becomes the owner and, unless you set another address, the treasury.
 
-The owner can set the shield fee and the unshield fee from 0% to 1%. Both start at 0.20%. The owner cannot pause the pool, withdraw the notes, or hand the owner key to someone else. Protocol fees stay in the pool until the treasury calls `withdrawFees`. That call pays only the accrued fees. It cannot take the note balances.
+The owner can set the shield fee and the unshield fee from 0% to 1%. Both start at 0.20%. A deposit pays the shield fee. A withdrawal pays the unshield fee. Tokens the relay shields after a swap or another call pay no second fee, so a swap costs the unshield fee once. The owner cannot pause the pool, withdraw the notes, or hand the owner key to someone else. Protocol fees stay in the pool until the treasury calls `withdrawFees`. That call pays only the accrued fees. It cannot take the note balances.
 
 ## Before you start
 
